@@ -1,4 +1,4 @@
-// Five tested networks, newest successful use first. Credentials never logged.
+// Пять проверенных сетей: последняя использованная — первой. Пароли не выводятся в журнал.
 static struct WifiSavedData {
     uint32_t magic;
     struct Entry { char ssid[33]; char key[65]; uint8_t failures; } entries[5];
@@ -37,7 +37,7 @@ static void wifiSavedRemember(const String& name, const String& key) {
     xSemaphoreGive(wifiSavedMutex);
 }
 static void wifiSavedFailed(const String& name) {
-    if (!wifiAuthFailures.load()) return; // No signal/timeouts do NOT invalidate a password.
+    if (!wifiAuthFailures.load()) return; // Отсутствие сигнала или таймаут не означает неверный пароль.
     xSemaphoreTake(wifiSavedMutex, portMAX_DELAY);
     for (auto &e : wifiSaved.entries) if (name == e.ssid && e.failures < 2) {
         ++e.failures; wifiSavedWrite(); break;
@@ -68,7 +68,7 @@ static void wifiSavedInit() {
             wifiAuthFailures.fetch_add(1);
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 }
-// Network work stays outside GUI/audio. No scans while a working connection exists.
+// Сетевые операции вне GUI и аудио; рабочее подключение не прерываем поиском.
 static void wifiSavedTask(void*) {
     uint32_t lostAt = millis(), lastScan = millis() - 30000U;
     String remembered;

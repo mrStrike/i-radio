@@ -136,7 +136,7 @@ async function poll(){await refresh();setTimeout(poll,2000)}poll();
 </script></body></html>)HTML";
 
 // Экранирую строки JSON, чтобы названия из моего списка не ломали ответ.
-// A bounded output buffer; failures stop further writes, never send partial success.
+
 class RemoteJsonWriter {
     httpd_req_t* req; char buffer[512]; size_t used=0; esp_err_t result=ESP_OK;
 public:
@@ -167,7 +167,7 @@ static esp_err_t remoteRoot(httpd_req_t* req) {
     httpd_resp_set_type(req,"text/html; charset=utf-8");
     return httpd_resp_send(req,remotePage,sizeof(remotePage)-1);
 }
-// Copy under the playlist mutex; never keep it locked during network sends.
+// Копируем плейлист под блокировкой; перед отправкой по сети освобождаем её.
 static bool remoteMp3Name(int index,char* name,size_t capacity) {
     name[0]=0;
     if(xSemaphoreTake(sdFilesMutex,pdMS_TO_TICKS(20))!=pdTRUE)return false;
@@ -187,7 +187,7 @@ static esp_err_t remoteMp3Files(httpd_req_t* req) {
         if(!value[0]||*end||n<0||n>66)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid page");
         page=int(n);
     }
-    // Snapshot this page, then release the mutex before any TCP transmission.
+    
     String names[30];int count=0;
     if(xSemaphoreTake(sdFilesMutex,pdMS_TO_TICKS(20))!=pdTRUE) {
         httpd_resp_set_status(req,"503 Service Unavailable");
@@ -324,7 +324,7 @@ static esp_err_t remoteControl(httpd_req_t* req) {
     }
     return httpd_resp_send(req,"OK",2);
 }
-// HTTP owns the editable disk snapshot. Live catalogue stays immutable until reboot.
+// HTTP редактирует копию на SD; каталог в памяти меняется только после перезагрузки.
 static esp_err_t remoteCatalog(httpd_req_t* req) {
     static JsonDocument editorDisk;
     static bool initialized=false;
@@ -343,7 +343,7 @@ static esp_err_t remoteCatalog(httpd_req_t* req) {
     while(left){int n=httpd_req_recv(req,chunk,std::min(left,int(sizeof(chunk))));if(n<=0)return httpd_resp_send_err(req,HTTPD_408_REQ_TIMEOUT,"Timeout");body.concat(chunk,n);left-=n;}
     JsonDocument next;
     if(deserializeJson(next,body) || !stationValidate(next))return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid catalogue");
-    // aliases are derived on the device, not trusted from a browser.
+    
     JsonArray a=next["stations"].as<JsonArray>();
     for(JsonObject o:a) {
         String url=o["url"].as<String>();
@@ -359,7 +359,7 @@ static esp_err_t remoteCatalog(httpd_req_t* req) {
     bool ok=stationWrite(next);xSemaphoreGive(sdFilesMutex);
     if(!ok)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"SD write failed; previous catalogue preserved");
     editorDisk.set(next);
-    // Keep boot-time aliases unchanged: audio task still uses them for settings.
+    
     return httpd_resp_send(req,"Saved; restart radio to apply",HTTPD_RESP_USE_STRLEN);
 }
 static void startWebRemote() {

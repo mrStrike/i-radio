@@ -1,6 +1,6 @@
-// Original text glyphs plus local 1bpp service icons; main font unchanged.
+
 LV_FONT_DECLARE(wifi_ui_font);
-// Local Wi-Fi setup. Only GUI touches LVGL; the worker owns network operations.
+
 static lv_obj_t *localWifiList, *localWifiStatus;
 static lv_obj_t *localWifiPassword, *localWifiKeyboard, *localWifiName;
 static std::atomic<bool> localWifiBusy{false};
@@ -12,7 +12,7 @@ static String localWifiNames[30];
 static bool localWifiOpen[30];
 static int localWifiCount;
 static String localWifiSelected, localWifiKey;
-// GUI-owned, bounded ASCII WPA password. Never log its contents.
+// Пароль WPA хранится в GUI, длина ограничена; содержимое не выводим в журнал.
 static char localWifiPasswordBuffer[64] = {};
 static size_t localWifiPasswordLength = 0;
 static void localWifiClearPassword() {
@@ -20,7 +20,7 @@ static void localWifiClearPassword() {
     localWifiPasswordLength = 0;
     lv_label_set_text(localWifiPassword, "");
 }
-// GUI-owned mailbox: never mutate widgets inside the keyboard event dispatch.
+// Изменения виджетов откладываем до GUI-цикла, не выполняем внутри события клавиатуры.
 static char localWifiPendingKey[32] = {};
 static bool localWifiKeyPending = false;
 static void localWifiKeyboardEvent(lv_event_t* e) {
@@ -45,7 +45,7 @@ static void localWifiProcessKey() {
     const char* text = key;
     lv_obj_t* keyboard = localWifiKeyboard;
     if (lv_obj_has_flag(localWifiEditor, LV_OBJ_FLAG_HIDDEN)) return;
-    // This keyboard has only our input callback; handle layouts explicitly.
+    
     if (!strcmp(text, "abc")) {
         lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_TEXT_LOWER);
         return;
@@ -65,7 +65,7 @@ static void localWifiProcessKey() {
     if (!strcmp(text, LV_SYMBOL_BACKSPACE)) {
         if (localWifiPasswordLength) localWifiPasswordBuffer[--localWifiPasswordLength] = '\0';
     } else {
-        // Wi-Fi password editor accepts printable ASCII, up to 63 bytes.
+        
         for (const unsigned char* c = (const unsigned char*)text; *c; ++c)
             if (*c < 32 || *c > 126) return;
         size_t n = strlen(text);
@@ -80,11 +80,11 @@ static void localWifiProcessKey() {
 static void localWifiWorker(void*) {
     int result;
     if (!localWifiConnecting) {
-        // A background attempt to reach an absent saved AP can prevent scanning.
+        
         WiFi.setAutoReconnect(false);
         WiFi.mode(WIFI_STA);
         if (WiFi.status() != WL_CONNECTED) {
-            WiFi.disconnect(false, false); // Keep saved credentials.
+            WiFi.disconnect(false, false); // Сохранённые данные сети не удаляем.
             vTaskDelay(pdMS_TO_TICKS(200));
         }
         WiFi.scanDelete();
@@ -105,7 +105,7 @@ static void localWifiWorker(void*) {
     } else {
         String previousName = WiFi.SSID(), previousKey = WiFi.psk();
         WiFi.setAutoReconnect(false);
-        WiFi.persistent(false); // Save only after successful association.
+        WiFi.persistent(false); // Сохраняем сеть только после успешного подключения.
         WiFi.disconnect(false, false);
         wifiAuthFailures.store(0);
         WiFi.begin(localWifiSelected.c_str(), localWifiKey.c_str());
@@ -114,7 +114,7 @@ static void localWifiWorker(void*) {
             vTaskDelay(pdMS_TO_TICKS(100));
         if (WiFi.status() == WL_CONNECTED) {
             wifiSavedRemember(localWifiSelected, localWifiKey);
-            // Persist the tested credentials without another disconnect.
+            
             wifi_config_t config = {};
             strlcpy((char*)config.sta.ssid, localWifiSelected.c_str(), sizeof(config.sta.ssid));
             strlcpy((char*)config.sta.password, localWifiKey.c_str(), sizeof(config.sta.password));
@@ -219,9 +219,9 @@ static void buildLocalWifiScreen() {
     localWifiButton(localWifiEditor, "Отмена", 4, 66, 96, localWifiCancel);
     localWifiButton(localWifiEditor, "Подключить", 104, 66, 132, localWifiConnectEvent);
     localWifiKeyboard = lv_keyboard_create(localWifiEditor);
-    // Remove only the keyboard's built-in input callback, not class events.
+    
     lv_obj_remove_event_cb(localWifiKeyboard, lv_keyboard_def_event_cb);
-    // Keyboard constructor uses BOTTOM_MID; reset alignment before positioning.
+    
     lv_obj_set_size(localWifiKeyboard, 240, 130);
     lv_obj_align(localWifiKeyboard, LV_ALIGN_TOP_LEFT, 0, 102);
     lv_obj_set_style_pad_all(localWifiKeyboard, 2, 0);
@@ -229,13 +229,13 @@ static void buildLocalWifiScreen() {
     lv_obj_set_style_pad_column(localWifiKeyboard, 2, 0);
     lv_obj_set_style_bg_color(localWifiKeyboard, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(localWifiKeyboard, LV_OPA_COVER, 0);
-    // LVGL 9.6 dereferences a present transition property on state changes.
-    // Disable transitions with a valid descriptor and an empty property list,
-    // never with a null descriptor (pressing a key would dereference it).
+    
+    
+    
     static const lv_style_prop_t noTransitionProps[] = {LV_STYLE_PROP_INV};
     static lv_style_transition_dsc_t noTransition;
     lv_style_transition_dsc_init(&noTransition, noTransitionProps, nullptr, 0, 0, nullptr);
-    // Same crisp, opaque black-on-white keys in every interaction state.
+    
     const lv_style_selector_t keyboardStates[] = {
         LV_STATE_DEFAULT, LV_STATE_CHECKED, LV_STATE_PRESSED,
         LV_STATE_CHECKED | LV_STATE_PRESSED, LV_STATE_FOCUSED,
@@ -256,7 +256,7 @@ static void buildLocalWifiScreen() {
         lv_obj_set_style_outline_width(localWifiKeyboard, 0, sel);
         lv_obj_set_style_transition(localWifiKeyboard, &noTransition, sel);
     }
-    // Do not invoke LVGL textarea insert/password/cursor machinery.
+    
     lv_keyboard_set_textarea(localWifiKeyboard, nullptr);
     lv_obj_add_event_cb(localWifiKeyboard, localWifiKeyboardEvent, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_flag(localWifiEditor, LV_OBJ_FLAG_HIDDEN);

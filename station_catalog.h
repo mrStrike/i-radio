@@ -3,7 +3,7 @@
 #include <SD_MMC.h>
 #include "stations.h"
 #include <ArduinoJson.h>
-// The live catalogue is immutable between boots: no audio/GUI pointer can change.
+// Каталог в памяти неизменен до перезагрузки: указатели аудио и GUI остаются действительными.
 static String stationNames[MAX_STATIONS], stationUrls[MAX_STATIONS];
 static JsonDocument stationDisk;
 static bool stationCatalogLoaded=false, stationCatalogWritable=false;
@@ -47,16 +47,16 @@ static bool stationWrite(JsonDocument& d) {
     return true;
 }
 static bool stationUrlMatches(int i,const String& url) {
-    if(url==ALL_STATIONS[i].url)return true;
-    // Preserve saved favourites, alarm and last station after the MDS HTTP test.
-    if(String(ALL_STATIONS[i].url)=="http://mds-station.com:8000/mds" &&
-       url=="https://mds-station.com:8443/mds")return true;
-    if(stationCatalogLoaded)for(JsonVariant v:stationDisk["stations"][i]["aliases"].as<JsonArray>())if(url==v.as<String>())return true;
+    const String playbackUrl = stationPlaybackUrl(url);
+    if(playbackUrl==stationPlaybackUrl(String(ALL_STATIONS[i].url)))return true;
+    if(stationCatalogLoaded)
+        for(JsonVariant v:stationDisk["stations"][i]["aliases"].as<JsonArray>())
+            if(playbackUrl==stationPlaybackUrl(v.as<String>()))return true;
     return false;
 }
 static void stationCatalogInit() {
     for(int i=0;i<BUILTIN_STATIONS_COUNT;i++)ALL_STATIONS[i]=BUILTIN_STATIONS[i];
-    SD_MMC.setPins(38,40,39,41,48,47); // existing, proven SD wiring
+    SD_MMC.setPins(38,40,39,41,48,47); // проверенная распиновка встроенного слота SD
     if(!SD_MMC.begin("/sdcard",false,false) || SD_MMC.cardType()==CARD_NONE)return;
     bool exists=SD_MMC.exists("/.stations");
     if(!exists && !SD_MMC.exists("/.stations.bak")) {
@@ -66,16 +66,15 @@ static void stationCatalogInit() {
         if(!stationWrite(stationDisk)){stationCatalogMessage="SD: не удалось создать /.stations; встроенный список";return;}
     } else if(!stationRead("/.stations",stationDisk)) {
         if(!exists && stationRead("/.stations.bak",stationDisk)) {
-            // Interrupted rename: use backup, leave files untouched.
+            
             stationCatalogMessage="Каталог восстановлен из /.stations.bak";
         } else {stationDisk.clear();stationCatalogMessage="Файл /.stations повреждён: встроенный список, редактирование отключено";return;}
     }
     ALL_STATIONS_COUNT=stationDisk["stations"].size();
     for(int i=0;i<ALL_STATIONS_COUNT;i++) {
         stationNames[i]=stationDisk["stations"][i]["name"].as<String>();stationUrls[i]=stationDisk["stations"][i]["url"].as<String>();
-        // Also apply the test to an existing SD catalogue, without rewriting it.
-        if(stationUrls[i]=="https://mds-station.com:8443/mds")
-            stationUrls[i]="http://mds-station.com:8000/mds";
+        // Применяем тот же переход к старому каталогу на SD, не перезаписывая файл.
+        stationUrls[i]=stationPlaybackUrl(stationUrls[i]);
         ALL_STATIONS[i]={stationNames[i].c_str(),stationUrls[i].c_str()};
     }
     stationCatalogLoaded=stationCatalogWritable=true;

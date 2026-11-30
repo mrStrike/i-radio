@@ -1,5 +1,5 @@
 #pragma once
-// One atomic snapshot: minute (11 bits), station (8 bits), enabled (1 bit).
+
 static std::atomic<uint32_t> alarmConfig{360}, offConfig{1320};
 static lv_obj_t *alarmHours, *alarmMinutes, *alarmStations, *alarmCheck, *alarmClockStatus;
 static lv_obj_t *offCheck, *offTimeButton, *offOverlay, *offHours, *offMinutes;
@@ -93,7 +93,7 @@ static void buildAlarmScreen() {
     alarmStations=lv_dropdown_create(alarmScreen); lv_dropdown_set_options(alarmStations,options.c_str());
     lv_obj_set_pos(alarmStations,12,228); lv_obj_set_size(alarmStations,216,44);
     lv_dropdown_set_selected(alarmStations,(c>>11)&255);
-    // Use the LVGL symbol font only for the dropdown arrow.
+    
     lv_obj_set_style_text_font(alarmStations,LV_FONT_DEFAULT,LV_PART_INDICATOR);
     lv_obj_t* list=lv_dropdown_get_list(alarmStations); lv_obj_set_style_text_font(list,&dejavu_16,0); lv_obj_set_style_text_line_space(list,16,0);
     for(auto o:{alarmHours,alarmMinutes,alarmStations,alarmCheck}) lv_obj_add_event_cb(o,alarmChanged,LV_EVENT_VALUE_CHANGED,nullptr);
@@ -116,7 +116,7 @@ static void checkSchedules(time_t now,const tm& local) {
         }
     }
     if((o&(1UL<<19)) && (o&2047)==today && lastOff!=minute) {
-        // Scheduled stop never interrupts an MP3 file.
+        
         if(!sdActive.load() && (wantPlayback.load() || isPlaying)) {
             Command c{CMD_STOP,0}; if(xQueueSend(audioCmdQueue,&c,0)==pdTRUE) lastOff=minute;
         } else lastOff=minute;

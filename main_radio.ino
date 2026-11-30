@@ -1,5 +1,5 @@
 /* ============================================================================
- *  LCDWiki ES3C28P — Internet Radio Panel v6
+ *  LCDWiki ES3C28P — Интернет-радио
  *  - Автоподключение к сохранённой сети при старте (без автопортала)
  *  - Портал Wi-Fi только по кнопке
  *  - Исправлен краш на Хит-ФМ (стек аудио 20 КБ)
@@ -15,8 +15,8 @@
 #include <lvgl.h>
 #include <Audio.h>
 
-// Resume API differs between audioI2S 3.x (bytes) and 4.x (seconds).
-// This compatibility check is needed even when diagnostics are removed.
+// Позиция продолжения: в audioI2S 3.x — байты, в 4.x — секунды.
+// Проверка версии нужна независимо от отключённой диагностики.
 #if __has_include("audiolib_structs.hpp") && __has_include("psram_unique_ptr.hpp")
 #define AUDIO_RESUME_SECONDS 1
 #else
@@ -38,20 +38,20 @@
 #include "stations.h"
 #include "station_catalog.h"
 
-// Diagnostics disabled; metadata callbacks below remain active.
+// Диагностика отключена; обработчики метаданных остаются активными.
 void audio_info(const char*) {}
 
-// Explicit prototype prevents Arduino from inserting it before RadioStation is known.
+// Прототип объявлен после определения типа RadioStation.
 static const RadioStation* selectedStation(int n);
 
 // Данные информационного экрана объявлены здесь для переноса в .ino.
-// Short bounded copies only; no GUI calls or allocation in audio callbacks.
+// В аудиообработчиках только короткое копирование: без GUI и выделения памяти.
 static portMUX_TYPE nowDataMux = portMUX_INITIALIZER_UNLOCKED;
 static char nowTrack[256]{}, nowBroadcast[128]{}, nowDescription[256]{}, nowWebsite[192]{};
 static std::atomic<uint32_t> nowRate{0}, nowBitrate{0};
 static std::atomic<uint8_t> nowChannels{0};
 static std::atomic<bool> startupScreenReady{false};
-// HTTP starts only after GUI and audio driver have completed initialization.
+// Веб-пульт запускается только после готовности GUI и аудиодрайвера.
 static std::atomic<bool> webStartupReady{false};
 static void storeNowText(char* destination, size_t capacity, const char* text) {
     portENTER_CRITICAL(&nowDataMux);
@@ -129,7 +129,7 @@ struct Command {
     CommandType type;
     uint8_t value;
 };
-// Explicit prototype prevents Arduino .ino preprocessing from placing it before Command.
+// Прототип объявлен после определения типа Command.
 static void sendCommand(Command c);
 enum UiEventType {
     UI_STATUS, UI_METADATA
@@ -157,7 +157,7 @@ static void pushMetadata(const char* text) {
     xQueueOverwrite(uiEventQueue, &e);
 
 }
-/* ---------- ES8311 ---------- */
+
 // Записываю одну пару «регистр — значение» в ES8311 по адресу 0x18. Блокировка защищает общую I2C-шину от одновременного обращения сенсора и кодека; ошибка возвращается вызывающему коду.
 static bool codecWrite(uint8_t r, uint8_t v) {
     WireGuard guard;
@@ -264,12 +264,12 @@ static bool readTouch(int16_t& x, int16_t& y) {
     uint8_t r[5];
     for (auto &v : r) v = Wire.read();
     if (!(r[0] & 15)) return false;
-    // Pixel coordinates are 0..239 and 0..319: mirror around the last pixel.
+    // Координаты: 0–239 и 0–319; отражение относительно последнего пикселя.
     x = constrain(239 - int(((r[1] & 15) << 8) | r[2]), 0, 239);
     y = constrain(319 - int(((r[3] & 15) << 8) | r[4]), 0, 319);
     return true;
 }
-/* ---------- LVGL ---------- */
+
 static lv_display_t* disp = nullptr;
 static lv_indev_t* indev = nullptr;
 static constexpr int DMA_BLOCK_ROWS = 8;
@@ -281,16 +281,18 @@ static lv_obj_t* settingsScreen = nullptr;
 static lv_obj_t* debugScreen = nullptr;
 static lv_obj_t* galleryScreen = nullptr;
 static bool photoViewing=false;
-static int pendingPhotoSwipe=0; // 1 next, -1 previous, 2 list
+static int pendingPhotoSwipe=0; // 1 — следующее, −1 — предыдущее, 2 — список
 static lv_obj_t* pendingScreenSwipe = nullptr;
 static bool swipeMovesLeft = true;
 static uint32_t screenSlideUntil = 0;
-// Animate resident screens without snapshots or deleting their controls.
+static uint32_t swipeSlideMs = 40;
+// Скорость перелистывания определяется скоростью горизонтального жеста.
+// Экраны используются повторно; защита касаний после перехода сохранена.
 static void slideToScreen(lv_obj_t* screen, bool movesLeft) {
     if (!screen || screen == lv_screen_active()) return;
-    screenSlideUntil = millis() + 130;
-    lv_screen_load_anim(screen, movesLeft ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT,
-                        90, 0, false);
+    screenSlideUntil = millis() + swipeSlideMs + 20;
+    // Очень быстрый жест: без промежуточных кадров и запоздалого доезда.
+    lv_screen_load_anim(screen, movesLeft ? LV_SCR_LOAD_ANIM_OVER_LEFT : LV_SCR_LOAD_ANIM_OVER_RIGHT, swipeSlideMs, 0, false);
 }
 static lv_obj_t* alarmScreen = nullptr;
 static bool scheduleTimePopupOpen = false;
@@ -302,6 +304,7 @@ static lv_obj_t* volumeLabel = nullptr;
 static lv_obj_t* globalVolumeButton=nullptr;
 static lv_obj_t *volumeOverlay = nullptr, *popupVolumeSlider = nullptr, *popupVolumeLabel = nullptr;
 static bool sdFolderPopupOpen=false;
+static bool sdFolderTouchResetPending=false;
 static bool volumePopupOpen = false;
 static uint32_t volumePopupActivity = 0;
 
@@ -410,7 +413,7 @@ static void changeFavorite(int id, bool requested) {
     }
     bool changed = false;
     if(!requested && slot >= 0) {
-        // Clear every matching slot, including duplicates in older saved data.
+        // Очищаем все совпавшие слоты, включая дубликаты старых сохранений.
         for(int j=0;j<FAVORITES_COUNT;j++) if(favoriteIds[j].load() == id) favoriteIds[j] = -1;
         changed = true;
     } else if(requested && slot < 0 && empty >= 0) {
@@ -464,7 +467,7 @@ static void toggleEvent(lv_event_t*) {
         CMD_TOGGLE, 0
     });
 }
-// Geometric icons: no dependency on the Cyrillic font's symbol glyphs.
+
 // Собираю Play/Pause из линии и прямоугольников без символов шрифта. Создаю обе формы сразу, а при обновлении только переключаю видимость дочерних объектов.
 static lv_obj_t* makePlayIcon(lv_obj_t* parent) {
     lv_obj_t* icon = lv_obj_create(parent);
@@ -506,7 +509,7 @@ static void setPlayIcon(lv_obj_t* icon, bool playing) {
         else lv_obj_add_flag(child, LV_OBJ_FLAG_HIDDEN);
     }
 }
-// Insert breaks only at spaces; a single overlong word is clipped, never split.
+
 // Переношу название только между словами по ширине рабочего шрифта. Длинное одиночное слово не разрываю: лишняя часть обрезается границами подписи.
 static void setTileText(lv_obj_t* label, const char* name, int width) {
     String out, line;
@@ -577,9 +580,26 @@ static void flush(lv_display_t* d, const lv_area_t* a, uint8_t* px_map) {
     lv_display_flush_ready(d);
 }
 // Передаю касание LVGL и сбрасываю счётчик бездействия. Первое касание спящего дисплея только включает подсветку; до отпускания пальца подавляю его, чтобы случайно не нажать кнопку.
-static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
-    // Replay a short tap as press/release only after ruling out navigation.
+static void touchRead(lv_indev_t* input, lv_indev_data_t* data) {
+    
+    data->continue_reading = false;
+    
     static bool tapReleasePending = false;
+    static bool tracking = false, horizontal = false, blockNavigation = false;
+    static bool arbitrate = false, controlTouch = false;
+    static bool photoTouch = false;
+    
+    
+    if (sdFolderTouchResetPending) {
+        sdFolderTouchResetPending = false;
+        tracking = horizontal = blockNavigation = false;
+        arbitrate = controlTouch = photoTouch = false;
+        tapReleasePending = false;
+        
+        
+        lv_indev_reset(input, nullptr);
+        suppressWakeTouch = true;
+    }
     if (tapReleasePending) {
         tapReleasePending = false;
         data->state = LV_INDEV_STATE_RELEASED;
@@ -600,20 +620,17 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
         if (!p) suppressWakeTouch = false;
         return;
     }
-    // Ignore touches during the short transition; require release afterwards.
+    
     if (screenSlideUntil && (int32_t)(millis() - screenSlideUntil) < 0) {
         suppressWakeTouch = p;
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
-    // Classify horizontal motion before release so a swipe cannot click a tile.
-    static bool tracking = false, horizontal = false, blockNavigation = false;
+    
     static int startX = 0, startY = 0;
     static lv_obj_t* startScreen = nullptr;
-    static bool arbitrate = false, controlTouch = false;
     static uint32_t touchStartedAt = 0;
     static int maxTouchTravel = 0;
-    static bool photoTouch = false;
     static int photoDx = 0, photoDy = 0;
     if (p && !tracking) {
         tracking = true; horizontal = false;
@@ -627,8 +644,8 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
         maxTouchTravel = 0;
     }
     if (p && tracking) maxTouchTravel = max(maxTouchTravel, max(abs(x - startX), abs(y - startY)));
-    // Defer photo taps until release: a swipe must not reveal/click controls.
-    // Queue actions for the GUI loop, never decode or change objects here.
+    
+    
     if (tracking && photoTouch) {
         if (p) {
             photoDx = x - startX; photoDy = y - startY;
@@ -653,7 +670,13 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
     if (p && volumePopupOpen) volumePopupActivity = millis();
     if (p && tracking && !controlTouch && !blockNavigation && !volumePopupOpen && (startScreen == mainScreen || startScreen == settingsScreen || startScreen == alarmScreen || startScreen == debugScreen || startScreen == galleryScreen || startScreen == localWifiScreen)) {
         int dx = x - startX, dy = y - startY;
-        if (!horizontal && abs(dx) >= 45 && abs(dx) > abs(dy) * 2) {
+        if (!horizontal && abs(dx) >= 24 && abs(dx) > abs(dy) * 2) {
+            // Оценка скорости от начала касания до распознавания жеста.
+            // Время прохода ширины экрана ограничено, чтобы медленный жест
+            // не запускал длинную анимацию и не блокировал интерфейс.
+            const uint32_t elapsed = max(uint32_t(1), uint32_t(millis() - touchStartedAt));
+            const uint32_t crossingMs = uint32_t(240) * elapsed / uint32_t(abs(dx));
+            swipeSlideMs = crossingMs <= 100 ? 0 : min(uint32_t(160), max(uint32_t(40), crossingMs));
             horizontal = true;
             swipeMovesLeft = dx < 0;
             lv_indev_wait_release(lv_indev_active());
@@ -672,8 +695,8 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
     if (arbitrate && tracking && !horizontal && !controlTouch) {
         if (p) {
             const int dx = x - startX, dy = y - startY;
-            // Vertical scrolling stays available. A stationary hold grants the
-            // control exclusive ownership, so dragging it cannot change screens.
+            
+            
             if ((abs(dy) >= 12 && abs(dy) > abs(dx)) ||
                 (millis() - touchStartedAt >= 180 && abs(dx) < 12 && abs(dy) < 12)) {
                 controlTouch = true;
@@ -683,7 +706,7 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
             }
         } else {
             tracking = false;
-            // A moving gesture that did not reach a neighbouring screen is not a tap.
+            
             if (maxTouchTravel < 12) {
                 data->point.x = startX;
                 data->point.y = startY;
@@ -694,7 +717,10 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
             }
         }
     }
-    if (!p) { tracking = false; horizontal = false; }
+    if (!p) {
+        tracking = horizontal = blockNavigation = false;
+        arbitrate = controlTouch = photoTouch = false;
+    }
     if (horizontal) { data->state = LV_INDEV_STATE_RELEASED; return; }
     data->state = p ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     if (p) {
@@ -723,8 +749,8 @@ static void updateWifiIndicator() {
     if (connected) lv_obj_add_flag(wifiSlash, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(wifiSlash, LV_OBJ_FLAG_HIDDEN);
 }
-// LCDWiki ES3C28P: GPIO9, onboard 1:2 voltage divider.
-// No accessible USB/CHRG status signal: do not infer it from battery voltage.
+
+
 // Оцениваю заряд по напряжению: усредняю восемь измерений и сглаживаю результат. Шкала приблизительная; неправдоподобное измерение показываю знаком вопроса, не объявляю его признаком USB или зарядки.
 static void updateBatteryIndicator() {
     static uint32_t lastSample = 0;
@@ -735,7 +761,7 @@ static void updateBatteryIndicator() {
     uint32_t sum = 0;
     for (int i = 0; i < 8; ++i) sum += analogReadMilliVolts(9);
     float mv = sum / 8.0f * 2.0f;
-    // Implausible readings are unknown, not a power-source detector.
+    
     bool valid = mv >= 2800 && mv <= 4350;
     if (valid) filteredMv = filteredMv == 0 ? mv : filteredMv * 0.75f + mv * 0.25f;
     else filteredMv = 0;
@@ -813,7 +839,7 @@ static void rebuildFavoriteTiles() {
     ++favoritesRevision;
 }
 static void allStationEvent(lv_event_t* e) {
-    // Only the playback button itself may request audio, never a child event.
+    
     if(lv_event_get_target(e) != lv_event_get_current_target(e)) return;
     int idx = int(uintptr_t(lv_event_get_user_data(e)));
     Command c{
@@ -842,14 +868,14 @@ static void volumeEvent(lv_event_t* e) {
     lv_obj_t* slider = (lv_obj_t*)lv_event_get_target(e);
     int v = lv_slider_get_value(slider);
     currentVolume = v;
-    // Latest volume is an atomic mailbox: it cannot be lost in a full command queue.
+    // Последняя громкость передаётся атомарно и не теряется при заполненной очереди.
     if (volumeLabel) {
         char b[16];
         snprintf(b, sizeof(b), "%d%%", v * 100 / 21);
         lv_label_set_text(volumeLabel, b);
     }
 }
-// One shared overlay; only the GUI task touches these objects.
+// One shared overlay; only the Задача интерфейса touches these objects.
 static void closeVolumePopup(lv_event_t*) {
     volumePopupOpen = false;
     lv_obj_add_flag(volumeOverlay, LV_OBJ_FLAG_HIDDEN);
@@ -904,7 +930,7 @@ static void buildVolumePopup() {
     lv_obj_remove_flag(popupVolumeSlider, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_EVENT_BUBBLE));
     lv_obj_add_event_cb(popupVolumeSlider, popupVolumeEvent, LV_EVENT_ALL, nullptr);
     lv_obj_add_flag(volumeOverlay, LV_OBJ_FLAG_HIDDEN);
-    // Opaque square pixels, no glyphs or antialiasing.
+    
     lv_obj_t* button = mustButton(top, "globalVolume");
     globalVolumeButton=button;
     lv_obj_remove_style_all(button);
@@ -963,7 +989,7 @@ static void sleepEvent(lv_event_t* e) {
 
 /* ---------- Портал Wi-Fi (только по кнопке) ---------- */
 static volatile bool portalReturnRequested = false;
-// Запускаю отдельную задачу портала Radio-Setup на срок до пяти минут. После сохранения сети перезагружаю устройство; при таймауте прошу GUI вернуть главный экран.
+// Запускаю отдельную задачу портала Radio-Запуск на срок до пяти минут. После сохранения сети перезагружаю устройство; при таймауте прошу GUI вернуть главный экран.
 static void runWifiPortalTask(void*) {
 
     WiFiManager wm;
@@ -1009,7 +1035,7 @@ static void wifiSetupEvent(lv_event_t*) {
     lv_obj_remove_flag(wifiConfirm, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(wifiConfirm);
 }
-// Schedule shortcuts: opaque pixel art inside generous touch targets.
+
 static lv_obj_t *alarmShortcut=nullptr, *offShortcut=nullptr;
 static void updateScheduleShortcuts(bool alarmOn,bool offOn) {
     if(alarmShortcut) {
@@ -1030,13 +1056,13 @@ static lv_obj_t* makeScheduleShortcut(int x,bool alarm) {
     lv_obj_add_event_cb(button,[](lv_event_t* e){
         lv_screen_load(lv_event_get_user_data(e)?alarmScreen:settingsScreen);
     },LV_EVENT_CLICKED,alarm?reinterpret_cast<void*>(1):nullptr);
-    // Two permanent masks/descriptors: no allocation and no growing descriptor counter.
+    
     static uint8_t masks[2][400] = {};
     static lv_image_dsc_t descriptors[2] = {};
     const int slot = alarm ? 0 : 1;
     uint8_t* mask = masks[slot];
     for(int iy=0;iy<20;iy++) for(int ix=0;ix<20;ix++) {
-        // Sample the original pixel art at 20 x 20; keep the touch target unchanged.
+        
         int px=ix*24/20,y=iy*24/20;
         int dx=px-12,dy=y-12,d=dx*dx+dy*dy;
         bool ink;
@@ -1077,13 +1103,13 @@ static void buildMainScreen() {
     alarmShortcut=makeScheduleShortcut(66,true);
     offShortcut=makeScheduleShortcut(108,false);
     lv_obj_remove_flag(mainScreen, LV_OBJ_FLAG_SCROLLABLE);
-    // Graphic Wi-Fi icon: no font changes, 24 x 24 pixels.
+    
     wifiIndicator = mustCreate(mainScreen, "wifiIndicator");
     lv_obj_remove_style_all(wifiIndicator);
     lv_obj_set_pos(wifiIndicator, 8, 6);
     lv_obj_set_size(wifiIndicator, 24, 24);
     lv_obj_remove_flag(wifiIndicator, LV_OBJ_FLAG_SCROLLABLE);
-    // Binary pixel mask: opaque rectangles, no rounded edges or antialiasing.
+    
     static const char* mask[24] = {
         "........................",
         "........................",
@@ -1141,7 +1167,7 @@ static void buildMainScreen() {
         lv_obj_set_style_bg_opa(pixel, LV_OPA_COVER, 0);
     }
     updateWifiIndicator();
-    // Compact battery outline, immediately right of the Wi-Fi icon.
+    
     batteryIndicator = mustCreate(mainScreen, "batteryIndicator");
     lv_obj_remove_style_all(batteryIndicator);
     lv_obj_set_pos(batteryIndicator, 38, 11);
@@ -1255,7 +1281,7 @@ static void buildMainScreen() {
 }
 /* ---------- Список станций ---------- */
 // Создаю прокручиваемый список. В каждой строке чекбокс и кнопка воспроизведения являются соседними объектами, чтобы управление избранным не запускало станцию.
-// Opaque pixel navigation arrows. Decorative children never intercept taps.
+
 static void navigationArrow(lv_obj_t* button, bool right, uint32_t color) {
     lv_obj_set_style_pad_all(button,0,0);
     lv_obj_remove_flag(button,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_SCROLL_CHAIN_HOR|LV_OBJ_FLAG_SCROLL_CHAIN_VER));
@@ -1302,7 +1328,7 @@ static void buildListScreen() {
     lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
     for (int i = 0; i < ALL_STATIONS_COUNT; i++) {
 
-        // Checkbox and playback button are siblings, not parent and child.
+        
         lv_obj_t* row = lv_obj_create(list);
         if(!row) {
 
@@ -1345,8 +1371,8 @@ static void buildListScreen() {
         favoriteChecks[i]=cb;
         lv_checkbox_set_text(cb, "");
         lv_obj_set_pos(cb,0,0);
-        // Reserve the whole left column for favorites. Keep the indicator
-        // inside that column even if the theme adds padding or a border.
+        
+        
         lv_obj_set_size(cb, 44, 42);
         lv_obj_set_ext_click_area(cb, 0);
         lv_obj_set_style_bg_opa(cb, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -1357,7 +1383,7 @@ static void buildListScreen() {
         lv_obj_set_style_pad_right(cb, 0, 0);
         lv_obj_set_style_pad_bottom(cb, 0, 0);
         for(int j=0;j<FAVORITES_COUNT;j++) if(favoriteIds[j]==i) lv_obj_add_state(cb,LV_STATE_CHECKED);
-        // Use the native checkbox toggle; never bubble its tap to station playback.
+        
         lv_obj_remove_flag(cb, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS));
         lv_obj_add_flag(cb, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(cb, LV_OBJ_FLAG_CHECKABLE);
@@ -1376,9 +1402,11 @@ static void showAuthorEvent(lv_event_t* e) {
 static void hideAuthorEvent(lv_event_t* e) {
     lv_obj_add_flag(static_cast<lv_obj_t*>(lv_event_get_user_data(e)), LV_OBJ_FLAG_HIDDEN);
 }
-// First SD-player milestone: read-only discovery; audio ownership unchanged.
+
 #include "sd_player_ui.h"
-#include "photo_gallery.h"
+// Подключать только один вариант галереи: оба определяют одинаковые функции.
+// Для отката заменить следующую строку на #include "photo_gallery.h".
+#include "photo_gallery2.h"
 
 #include "alarm_ui.h"
 
@@ -1415,7 +1443,7 @@ static void buildSettingsScreen() {
     volumeSlider = lv_slider_create(settingsScreen);
     lv_obj_set_pos(volumeSlider, 16, 76);
     lv_obj_set_size(volumeSlider, 208, 12);
-    lv_obj_set_ext_click_area(volumeSlider, 10); // 32 px touch height, unchanged appearance
+    lv_obj_set_ext_click_area(volumeSlider, 10); // высота области касания 32 пикселя; внешний вид не меняется
     lv_slider_set_range(volumeSlider, 0, 21);
     lv_slider_set_value(volumeSlider, currentVolume, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(volumeSlider, lv_color_hex(0x707070), LV_PART_MAIN);
@@ -1436,7 +1464,7 @@ static void buildSettingsScreen() {
     brightnessSlider = slider;
     lv_obj_set_pos(slider, 16, 128);
     lv_obj_set_size(slider, 208, 12);
-    lv_obj_set_ext_click_area(slider, 10); // 32 px touch height, unchanged appearance
+    lv_obj_set_ext_click_area(slider, 10); // высота области касания 32 пикселя; внешний вид не меняется
     lv_slider_set_range(slider, 15, 100);
     lv_slider_set_value(slider, currentBrightness, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(slider, lv_color_hex(0x2a2a3a), LV_PART_MAIN);
@@ -1455,7 +1483,7 @@ static void buildSettingsScreen() {
     displaySleepSlider = sleepSlider;
     lv_obj_set_pos(sleepSlider, 16, 204);
     lv_obj_set_size(sleepSlider, 208, 12);
-    lv_obj_set_ext_click_area(sleepSlider, 10); // 32 px touch height, unchanged appearance
+    lv_obj_set_ext_click_area(sleepSlider, 10); // высота области касания 32 пикселя; внешний вид не меняется
     lv_slider_set_range(sleepSlider, 0, 6);
     lv_slider_set_value(sleepSlider, sleepChoice.load(), LV_ANIM_OFF);
     lv_obj_set_style_bg_color(sleepSlider, lv_color_hex(0x707070), LV_PART_MAIN);
@@ -1471,7 +1499,7 @@ static void buildSettingsScreen() {
     radioTimerSlider=timerSlider;
     lv_obj_set_pos(timerSlider,16,258);
     lv_obj_set_size(timerSlider,208,12);
-    lv_obj_set_ext_click_area(timerSlider, 10); // 32 px touch height, unchanged appearance
+    lv_obj_set_ext_click_area(timerSlider, 10); // высота области касания 32 пикселя; внешний вид не меняется
     lv_slider_set_range(timerSlider,0,4);
     lv_obj_add_event_cb(timerSlider,radioTimerEvent,LV_EVENT_VALUE_CHANGED,nullptr);
     buildOffControls();
@@ -1503,7 +1531,7 @@ static void buildSettingsScreen() {
     lv_label_set_text(nl, "Отмена");
     lv_obj_center(nl);
     lv_obj_add_flag(wifiConfirm, LV_OBJ_FLAG_HIDDEN);
-    // Full opaque overlay blocks settings taps without interrupting playback.
+    
     lv_obj_t* authorPanel = mustCreate(settingsScreen, "authorPanel");
     lv_obj_remove_style_all(authorPanel);
     lv_obj_set_pos(authorPanel, 0, 0);
@@ -1569,7 +1597,7 @@ static void buildSettingsScreen() {
             lv_obj_remove_flag(pixel, LV_OBJ_FLAG_SCROLLABLE);
         }
     }
-    // Keep the overlay above the info button too.
+    
     lv_obj_move_foreground(authorPanel);
 }
 /* ---------- Экран Wi-Fi ---------- */
@@ -1699,7 +1727,7 @@ void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples) {
 
 #include "web_remote.h"
 
-/* ---------- Audio task ---------- */
+/* ---------- Аудиозадача ---------- */
 #include "audio_pinout.h"
 // Сохраняю пользовательскую шкалу 0–21 для экрана, пульта и памяти.
 // Компенсирую квадратичную кривую библиотеки квадратным корнем:
@@ -1732,12 +1760,12 @@ void audio_task(void*) {
     webStartupReady.store(true);
 
     bool wasRunning = false;
-    // Test WAV uses Audio's own driver, never a second I2S driver.
+    // WAV-тест использует только существующий драйвер Audio, без второго I2S.
     bool toneFsReady = false;
     // Формирую двухсекундный WAV: PCM, 48 кГц, два канала, 16 бит, тон 1 кГц. Воспроизвожу его только через существующий объект Audio.
     auto startTestTone = [&]() -> bool {
         if (!toneFsReady) {
-            // Never format the user's flash if no filesystem is available.
+            // При ошибке файловой системы не форматируем память пользователя.
             if (!LittleFS.begin(false)) {
 
                 return false;
@@ -1783,7 +1811,7 @@ void audio_task(void*) {
             }
             f.flush();
             f.close();
-            // Reopen: the writer's cached size may not reflect appended data.
+            
             File verify = LittleFS.open("/radio_test.wav", "r");
             size_t writtenSize = verify ? verify.size() : 0;
             bool headerOk = false;
@@ -1811,7 +1839,7 @@ void audio_task(void*) {
 
         return accepted;
     };
-    // Mount/scan the card before deciding between MP3 and radio restore.
+    
     String sdBookmark;
     bool sdRestorePending=true;
     sdWebScanRequested.store(true);
@@ -1826,7 +1854,7 @@ void audio_task(void*) {
         int index=sdCurrent.load();
         if(!sdActive.load() || index<0 || index>=int(sdMp3Files.size())) return;
 #if AUDIO_RESUME_SECONDS
-        // 4.x connecttoFS expects seconds, not a byte offset.
+        
         String position=String("s")+String(audio.getAudioCurrentTime());
 #else
         uint32_t pos=audio.getFilePos();
@@ -1837,7 +1865,7 @@ void audio_task(void*) {
         File file=SD_MMC.open(sdMp3Files[index],FILE_READ);
         uint32_t size=file ? file.size() : 0; if(file) file.close();
         String record=position+"\n"+String(size)+"\n"+String(sdPaused.load()?1:0)+"\n"+sdMp3Files[index];
-        // Write a complete temporary record before rotating the previous one.
+        
         SD_MMC.remove("/.saved-state.tmp");
         File state=SD_MMC.open("/.saved-state.tmp",FILE_WRITE);
         if(state) {
@@ -1856,7 +1884,7 @@ void audio_task(void*) {
     int observedVolume = currentVolume;
     uint32_t volumeChangedAt = millis();
     int appliedVolume = currentVolume.load();
-    // Reapply the UI setting after each stream open, in the audio task only.
+    
     // После открытия потока повторно применяю выбранную громкость — сохраняю проверенное исправление потери уровня при смене станции.
     auto applyStreamVolume = [&]() {
         const int requested = currentVolume.load();
@@ -2052,7 +2080,7 @@ void audio_task(void*) {
         }
         int seekSeconds=sdSeekSeconds.exchange(-1);
         if(seekSeconds>=0 && sdActive.load() && sdSeekTrack.load()==sdCurrent.load()) {
-            // Both audio library versions support relative seeking in seconds.
+            
             const int currentSeconds = int(audio.getAudioCurrentTime());
             audio.setTimeOffset(seekSeconds - currentSeconds);
         }
@@ -2069,7 +2097,7 @@ void audio_task(void*) {
             }
 
             if (c.type == CMD_SET_VOLUME) {
-                /* Legacy command: the atomic mailbox is authoritative. */
+                
             }
             else if (c.type == CMD_TOGGLE) {
                 restorePending = false;
@@ -2229,9 +2257,9 @@ void audio_task(void*) {
         if(sdActive.load()) {
             sdElapsed=audio.getAudioCurrentTime(); sdDuration=audio.getAudioFileDuration();
             if(!sdPaused.load() && millis()-sdCheckpointAt>=30000) saveSdPosition();
-            // EOF callback differs between audio library versions. Also handle
-            // a completed local playback directly, in the Audio-owning task.
-            // Stop clears sdActive above; Pause must never advance the playlist.
+            
+            
+            
             const bool ended = sdEnded.exchange(false);
             if(!sdPaused.load() && (ended || !audio.isRunning())) {
                 int next=sdCurrent.load()+1;
@@ -2286,17 +2314,17 @@ void audio_task(void*) {
 }
 static void showStartupLogo();
 
-/* ---------- GUI task ---------- */
+/* ---------- Задача интерфейса ---------- */
 // В этой задаче создаю LVGL и все экраны, опрашиваю касания и обслуживаю графику. Буферы рисования размещаю в PSRAM, а блок передачи — в памяти, доступной DMA.
 void gui_task(void*) {
 
 
     lv_init();
-    // Register extra PSRAM explicitly: build-time LV_MEM_SIZE overrides
-    // must not leave the 98-row interface with only the original 192 KiB.
+    
+    
     constexpr size_t extraUiPoolBytes = 512U * 1024U;
     static void* extraUiPool = nullptr;
-    // Retained for the entire GUI lifetime.
+    
     extraUiPool = heap_caps_malloc(extraUiPoolBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!extraUiPool) fatal("LVGL extra PSRAM allocation failed");
     if (!lv_mem_add_pool(extraUiPool, extraUiPoolBytes))
@@ -2310,8 +2338,8 @@ void gui_task(void*) {
     if (!buf1 || !buf2 || !dmaLine) fatal("Display buffers failed");
     disp = lv_display_create(240, 320);
     if (!disp) fatal("lv_display_create failed");
-    // LVGL RGB565 uses native uint16_t values; LovyanGFX must swap bytes
-    // for the display wire format (otherwise grey appears green).
+    
+    
     gfx.setSwapBytes(true);
     lv_display_set_flush_cb(disp, flush);
     lv_display_set_buffers(disp, buf1, buf2, bufPixels * sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -2390,7 +2418,7 @@ void gui_task(void*) {
                 portEXIT_CRITICAL(&webStatusMux);
             }
             else if (e.type == UI_METADATA) {
-                /* Metadata is not displayed yet. */
+                /* Полученные метаданные здесь не выводятся. */
             }
         }
         if (now - lastUiRefresh >= 20) {
@@ -2439,8 +2467,8 @@ void gui_task(void*) {
             pendingPhotoSwipe = 0;
             if (photoViewing && lv_screen_active() == galleryScreen) {
                 if (action == 2) photoExit(nullptr);
-                else if (!photoFiles.empty() && photoCurrent >= 0) {
-                    const int count = int(photoFiles.size());
+                else if (photoFileCount.load()>0 && photoCurrent >= 0) {
+                    const int count = photoFileCount.load();
                     photoShow((photoCurrent + action + count) % count);
                 }
             }
@@ -2582,9 +2610,10 @@ static void showStartupLogo() {
     gfx.waitDMA();
     frame.deleteSprite();
 }
-/* ---------- Setup ---------- */
+/* ---------- Запуск ---------- */
 // Выполняю однократный запуск: оборудование, очереди, сохранённые настройки и сеть, затем создаю аудиозадачу на ядре 0 и GUI на ядре 1. Заставка выполняется в GUI после создания экранов, без ожидания сети.
 void setup() {
+    Serial.begin(115200);
     esp_log_level_set("*", ESP_LOG_NONE);
     pinMode(9, INPUT);
     analogSetPinAttenuation(9, ADC_11db);
@@ -2692,8 +2721,8 @@ void setup() {
     if (xTaskCreatePinnedToCore(gui_task, "gui", 12288, nullptr, 5, nullptr, 1) != pdPASS) fatal("gui task");
     /* ---- WiFi: подключаемся к сохранённой сети, портал НЕ запускаем ---- */
     configTime(3*3600,0,"pool.ntp.org","time.google.com");
-    // Moscow time
-    // Association was initiated before GUI; no overlapping startup manager.
+    // Московское время
+    
 
     // Разделяю звук и графику по ядрам, сохраняя проверенные размеры стеков и приоритеты. Эти размеры — рабочий стек задач, не сетевой буфер.
     if (xTaskCreatePinnedToCore(audio_task, "audio", 20480, nullptr, 2, nullptr, 0) != pdPASS) fatal("audio task");
@@ -2702,8 +2731,8 @@ void setup() {
 }
 // Основная работа уже выполняется отдельными задачами. Здесь только освобождаю процессор задержкой, без дополнительного обслуживания Audio или LVGL.
 void loop() {
-    // Never block setup or start HTTP while GUI/audio allocate startup buffers.
-    // No dependency on Wi-Fi or station availability: offline startup works too.
+    
+    
     static bool webStartAttempted = false;
     if (!webStartAttempted && webStartupReady.load()) {
         webStartAttempted = true;

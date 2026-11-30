@@ -3,7 +3,7 @@
 // выбирается через decltype, без дополнительных попыток настройки в ходе работы.
 // Выводы BCLK, LRCK, DOUT и MCLK определены перед подключением этого заголовка.
 #pragma once
-// Support both Audio APIs: newer (4 pins) and older (5 pins).
+// Поддержка обеих сигнатур Audio: новой (4 вывода) и старой (5 выводов).
 template<typename T>
 static auto configureAudioPins(T& audio, long)
 -> decltype(audio.setPinout(BCLK, LRCK, DOUT, MCLK)) {

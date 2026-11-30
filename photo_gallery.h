@@ -1,15 +1,17 @@
+// Резервная галерея для отката. Не изменять при экспериментах с photo_gallery2.h.
+// Для возврата подключить только photo_gallery.h вместо photo_gallery2.h в src/main.cpp.
 #pragma once
 #include <JPEGENC.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
-// Worker owns SD reads and JPEG decoding; only GUI owns LVGL objects.
-// Yield on a time budget, not after every small read; never change audio.
+// Фоновая задача читает SD и декодирует JPEG; только GUI работает с объектами LVGL.
+
 static TaskHandle_t photoExifTaskHandle=nullptr;
 static bool photoAudioBusy() {
     return wantPlayback.load() || (sdActive.load() && !sdPaused.load());
 }
 static void photoWorkPause() {
-    // Separate clocks for the decoder and EXIF writer: each must yield to IDLE.
+    
     static uint32_t workerLast=0, writerLast=0;
     uint32_t& last=(xTaskGetCurrentTaskHandle()==photoExifTaskHandle) ? writerLast : workerLast;
     const bool busy=photoAudioBusy();
@@ -67,7 +69,7 @@ struct PhotoTimedFile : public lgfx::DataWrapperT<fs::FS> {
 static std::vector<String> photoFiles;
 static std::atomic<int> photoState{0}, photoRequest{-1}, photoResult{-1};
 static std::atomic<bool> photoLargeRequest{false};
-static std::atomic<int> photoPhase{0}; // 1 decode, 2 EXIF write
+static std::atomic<int> photoPhase{0}; // 1 — декодирование, 2 — запись EXIF
 static uint16_t* photoPixels=nullptr;
 static bool photoResultLarge=false, photoResultOk=false;
 static lv_obj_t *photoGrid, *photoMessage, *photoView, *photoImage, *photoBack, *photoTimer;
@@ -84,8 +86,8 @@ static int photoNextIndex=-1;
 static int photoCurrent=-1, photoLoading=-1;
 static uint32_t photoStarted=0;
 static uint32_t photoBackActivity=0;
-// Directory/cache discovery has a separate, conservative budget.
-// Yield between entries even when each individual FAT operation is quick.
+
+
 static void photoScanPause() {
     vTaskDelay(std::max(TickType_t(1),pdMS_TO_TICKS(photoAudioBusy() ? 10u : 1u)));
 }
@@ -109,7 +111,7 @@ static void photoWalk(const String& path,int depth) {
         photoScanPause(); if(photoFiles.size()>=1000) break;
     }
 }
-// Read only JPEG markers, never allocate the complete compressed file.
+
 static bool photoDimensions(File& f,int& w,int& h) {
     if(f.read()!=255 || f.read()!=216) return false;
     while(f.available()) {
@@ -129,7 +131,7 @@ static bool photoDimensions(File& f,int& w,int& h) {
     }
     return false;
 }
-// Read APP1 only (at most 65533 bytes).
+
 static bool photoExif(File& f, std::vector<uint8_t>& jpg, int& w, int& h) {
     f.seek(0);
     if(f.read()!=255 || f.read()!=216) return false;
@@ -169,7 +171,7 @@ static bool photoExif(File& f, std::vector<uint8_t>& jpg, int& w, int& h) {
                     }
                 }
                 if(off<8 || bytes<4 || off>n || bytes>n-off) return false;
-                // SOF0 dimensions from the embedded baseline JPEG.
+                
                 const uint8_t* b=t+off;
                 if(b[0]!=255 || b[1]!=216) return false;
                 uint32_t k=2;
@@ -194,8 +196,8 @@ static bool photoExif(File& f, std::vector<uint8_t>& jpg, int& w, int& h) {
     }
     return false;
 }
-// Preserve all original JPEG bytes except the extended EXIF APP1 segment.
-// Only transient replacement files; no permanent backup is created.
+
+
 struct PhotoSaveTiming {
     uint64_t encode=0,prepare=0,copy=0,flush=0,verify=0,rename=0,remove=0;
     uint32_t oldApp1Size=0,newApp1Size=0;
@@ -239,7 +241,7 @@ static const char* photoSaveExif(const String& path,uint16_t* pixels,int w,int h
     timing.exifFound=found;
     timing.oldApp1Size=found?end-begin:0;
     if(!found) a={'E','x','i','f',0,0,'I','I',42,0,8,0,0,0,0,0,0,0,0,0};
-    // Preserve IFD0 when structurally valid, but always replace its thumbnail link.
+    
     bool le=true;
     uint32_t link=16;
     auto fresh=[&]() {a={'E','x','i','f',0,0,'I','I',42,0,8,0,0,0,0,0,0,0,0,0};le=true;link=16;};
@@ -264,7 +266,7 @@ static const char* photoSaveExif(const String& path,uint16_t* pixels,int w,int h
     auto put=[&](uint32_t o,uint32_t v,int n) {for(int i=0;i<n;i++) a[o+i]=uint8_t(v>>(8*(le?i:n-1-i)));};
     if(a.size()&1) a.push_back(0);
     uint32_t newIfd=a.size()-6,base=a.size();
-    // Compression, JPEG offset, JPEG length; next IFD = 0.
+    
     a.resize(base+42,0);
     put(link,newIfd,4);put(base,3,2);
     auto entry=[&](int i,uint16_t tag,uint16_t type,uint32_t value) {
@@ -272,14 +274,14 @@ static const char* photoSaveExif(const String& path,uint16_t* pixels,int w,int h
     };
     entry(0,0x0103,3,6);entry(1,0x0201,4,a.size()-6);entry(2,0x0202,4,jpg.size());
     a.insert(a.end(),jpg.begin(),jpg.end());
-    timing.newApp1Size=4+a.size(); // Complete segment: marker, length, payload.
+    timing.newApp1Size=4+a.size(); 
     timing.inplacePossible=found && timing.newApp1Size<=timing.oldApp1Size;
     if(a.size()>65533) return "EXIF_FULL";
     timing.prepare=esp_timer_get_time()-phaseStart;phaseStart=esp_timer_get_time();
-    // Validate the generated JPEG using the same reader before replacing anything.
+    
     SD_MMC.remove(tmp);
     File out=SD_MMC.open(tmp,FILE_WRITE);if(!out) return "WRITE_FAIL";
-    // Large PSRAM blocks reduce FatFS call overhead. Keep bounded yields for audio.
+    
     const uint32_t copyBlock=2048;
     uint8_t* buf=(uint8_t*)heap_caps_malloc(copyBlock,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!buf) {out.close();SD_MMC.remove(tmp);return "NO_MEMORY";}
@@ -312,7 +314,7 @@ static const char* photoSaveExif(const String& path,uint16_t* pixels,int w,int h
     timing.remove=esp_timer_get_time()-phaseStart;
     return "SAVED";
 }
-// Each queued job owns its pixels; GUI never sees or frees this copy.
+// Задание владеет копией пикселей; GUI её не использует и не освобождает.
 struct PhotoExifJob {int index,w,h;uint16_t* pixels;};
 static QueueHandle_t photoExifQueue=nullptr;
 static SemaphoreHandle_t photoFileMutex=nullptr;
@@ -321,7 +323,7 @@ static void photoExifWriter(void*) {
     PhotoExifJob job;
     for(;;) {
         if(xQueueReceive(photoExifQueue,&job,portMAX_DELAY)!=pdTRUE) continue;
-        // EXIF replacement copies the original file: do not run it during playback.
+        
         while(photoAudioBusy()) vTaskDelay(pdMS_TO_TICKS(250));
         xSemaphoreTake(photoFileMutex,portMAX_DELAY);
         PhotoSaveTiming timing;
@@ -331,7 +333,7 @@ static void photoExifWriter(void*) {
         vTaskDelay(1);
     }
 }
-// Append-only slot database. Publish magic last; incomplete writes are ignored.
+
 struct PhotoDiskRecord {uint32_t magic,capacity,length,size,stamp;char path[256];};
 struct PhotoDiskSlot {uint32_t offset;PhotoDiskRecord record;};
 static std::vector<PhotoDiskSlot> photoDiskSlots;
@@ -361,12 +363,12 @@ static bool photoDiskRead(const String& path,lgfx::LGFX_Sprite& sprite) {
 }
 static void photoDiskSave(const String& path,uint16_t* pixels) {
     if(path.length()>255) return;
-    // Medium quality, full screen frame, including aspect-ratio borders.
+    
     std::vector<uint8_t> data(131072);JPEGENC encoder;JPEGENCODE enc{};
     if(encoder.open(data.data(),data.size())!=JPEGE_SUCCESS) return;
     int rc=encoder.encodeBegin(&enc,240,320,JPEGE_PIXEL_RGB565,JPEGE_SUBSAMPLE_420,JPEGE_Q_MED);
     if(rc==JPEGE_SUCCESS) {
-        // Same encoder and quality, but yield between MCU rows.
+        
         for(int y=0;y<320 && rc==JPEGE_SUCCESS;y+=enc.cy) {
             for(int x=0;x<240 && rc==JPEGE_SUCCESS;x+=enc.cx)
                 rc=encoder.addMCU(&enc,(uint8_t*)(pixels+y*240+x),480);
@@ -388,7 +390,7 @@ static void photoDiskSave(const String& path,uint16_t* pixels) {
         bool ok=f.seek(at) && f.write((uint8_t*)&r,sizeof(r))==sizeof(r);
         f.flush();
         ok=ok && photoWriteChunks(f,data.data(),bytes);
-        // Reserve complete slot before committing its header.
+        
         if(ok && r.capacity>r.length) {ok=f.seek(at+sizeof(r)+r.capacity-1) && f.write(uint8_t(0))==1;}
         f.flush();
         if(ok) {r.magic=photoDiskMagic;ok=f.seek(at) && f.write((uint8_t*)&r,sizeof(r))==sizeof(r);f.flush();}
@@ -397,7 +399,7 @@ static void photoDiskSave(const String& path,uint16_t* pixels) {
     }
     xSemaphoreGive(photoFileMutex);
 }
-// Check one entry per idle interval, never from the GUI/audio task.
+
 static void photoDiskMaintain() {
     static size_t cursor=0;static uint32_t last=0;
     if(photoDiskSlots.empty() || millis()-last<2000) return;
@@ -455,7 +457,7 @@ static void photoWorker(void*) {
         size_t fileBytes=f?f.size():0;
         std::vector<uint8_t> exifJpg;
         int ew=0,eh=0;
-        // Full-screen frames always come from the original, never its tiny EXIF thumbnail.
+        
         bool exif=!large && f && photoExif(f,exifJpg,ew,eh);
         if(f && !exif) f.seek(0);
         bool dimensions=exif || (f && photoDimensions(f,w,h));
@@ -492,7 +494,7 @@ static void photoWorker(void*) {
                 }
                 decodeUs=esp_timer_get_time()-decodeStart;
                 if(ok) {photoPixels=(uint16_t*)heap_caps_malloc(tw*th*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-                    if(photoPixels) { // Lovyan sprite storage is wire-order RGB565; LVGL expects native order.
+                    if(photoPixels) { 
                         const uint16_t* src=(const uint16_t*)sprite.getBuffer();
                         for(int k=0;k<tw*th;k++) photoPixels[k]=(src[k]>>8)|(src[k]<<8);
                         photoResultOk=true;
@@ -512,7 +514,7 @@ static void photoWorker(void*) {
         if(large && photoResultOk && photoFileMutex) photoDiskSave(photoFiles[index],photoPixels);
         photoPhase.store(0);
         photoResult.store(index);
-        // Never wait for the writer; retry uncached thumbnails on a later visit.
+        
         if(pending.pixels && xQueueSend(photoExifQueue,&pending,0)!=pdTRUE) free(pending.pixels);
     }
 }
@@ -535,7 +537,7 @@ static void photoShow(int index) {
         lv_image_set_src(photoImage,&photoFullDsc);lv_obj_remove_flag(photoImage,LV_OBJ_FLAG_HIDDEN);
         photoStarted=millis();lv_bar_set_value(photoTimer,240,LV_ANIM_OFF);
     }
-    // Keep the previous frame visible until the requested frame is ready.
+    
     else {
         if(!photoFullPixels) lv_obj_add_flag(photoImage,LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(photoWaiting,LV_OBJ_FLAG_HIDDEN);
@@ -570,7 +572,7 @@ static void buildGalleryScreen() {
     photoTimer=lv_bar_create(photoView);lv_obj_set_pos(photoTimer,0,316);lv_obj_set_size(photoTimer,240,4);
     lv_bar_set_range(photoTimer,0,240);lv_obj_set_style_bg_color(photoTimer,lv_color_hex(0x40d060),LV_PART_INDICATOR);
     lv_obj_set_style_radius(photoTimer,0,LV_PART_MAIN);lv_obj_set_style_radius(photoTimer,0,LV_PART_INDICATOR);
-    // Static, opaque pixel icon: no font, smoothing or animation work.
+    
     photoWaiting=mustCreate(photoView,"photoWaiting");lv_obj_remove_style_all(photoWaiting);
     lv_obj_set_size(photoWaiting,48,56);lv_obj_center(photoWaiting);
     lv_obj_set_style_bg_color(photoWaiting,lv_color_hex(0),0);
@@ -614,7 +616,7 @@ static void updateGallery() {
     if(photoState.load()!=2) return;
     if(photoTiles.empty()) {
         lv_label_set_text(photoMessage,photoFiles.empty()?"Изображения не найдены":"");
-        // Eight reusable tiles instead of up to 1000 LVGL object trees.
+        
         lv_obj_t* extent=lv_obj_create(photoGrid);lv_obj_remove_style_all(extent);
         lv_obj_set_size(extent,1,1);lv_obj_set_pos(extent,0,std::max(0,int((photoFiles.size()+1)/2)*120-1));
         lv_obj_remove_flag(extent,LV_OBJ_FLAG_CLICKABLE);
@@ -623,7 +625,7 @@ static void updateGallery() {
             lv_obj_set_style_pad_all(tile,0,0);sdPressedStyle(tile);
             lv_obj_t* im=lv_image_create(tile);lv_obj_set_pos(im,0,0);lv_obj_remove_flag(im,LV_OBJ_FLAG_CLICKABLE);
             lv_obj_t* label=mustLabel(tile,"photoName");lv_obj_set_pos(label,2,91);lv_obj_set_size(label,104,20);
-            // A bounded single line prevents wrapped filename fragments below the tile.
+            
             lv_obj_set_style_pad_all(label,0,0);
             lv_obj_set_style_text_line_space(label,0,0);
             lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);lv_obj_remove_flag(label,LV_OBJ_FLAG_CLICKABLE);

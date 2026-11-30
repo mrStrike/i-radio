@@ -56,7 +56,7 @@ static void analyzeSpectrum(const Sample* pcm, uint16_t frames, int channels, fl
                 q1 = q;
             }
             const float power = fmaxf(0.0f, q1*q1 + q2*q2 - coeff*q1*q2);
-            // 20*log10(sqrt(power)/64) == 10*log10(power/4096).
+            
             // Та же шкала, но без sqrtf в аудиообработчике.
             const float normalizedPower = power * (1.0f / 4096.0f);
             if (normalizedPower > 0.000001f)

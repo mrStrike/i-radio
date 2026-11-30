@@ -1,16 +1,16 @@
 #pragma once
-// LCDWIKI ES3C28P: CLK38 CMD40 DATA0=39 DATA1=41 DATA2=48 DATA3=47.
-// One-bit mode uses CLK/CMD/DATA0; never formats the card.
+
+// Однобитный режим использует CLK/CMD/DATA0; карта не форматируется.
 static std::vector<String> sdMp3Files;
 static std::atomic<int> sdFileCount{0};
 static StaticSemaphore_t sdFilesMutexStorage;
 static SemaphoreHandle_t sdFilesMutex=xSemaphoreCreateMutexStatic(&sdFilesMutexStorage);
-static std::atomic<int> sdScanState{0}; // 0 idle, 1 scanning, 2 ready, 3 unreadable
+static std::atomic<int> sdScanState{0}; // 0 — ожидание, 1 — поиск, 2 — готово, 3 — ошибка чтения
 static bool sdScanLimited = false;
 static std::vector<String> sdFolders;
 static String sdFolderPath="/", sdBuildPath="/";
 static bool sdRecursive=true, sdBuildRecursive=true;
-static std::atomic<int> sdPlaylistOperation{0}; // 1 replace, 2 append, 3 clear
+static std::atomic<int> sdPlaylistOperation{0}; // 1 — заменить, 2 — добавить, 3 — очистить
 static std::atomic<bool> sdEditStopped{false};
 static lv_obj_t *sdFolderPopup=nullptr, *sdFolderRows=nullptr, *sdFolderTitle=nullptr, *sdRecursiveButton=nullptr;
 static bool sdCollectFolders=false;
@@ -34,7 +34,7 @@ static void sdSeek(lv_event_t* e) {
     if(width<=0) return;
     int x=std::max(0,std::min(width,int(point.x-area.x1)));
     unsigned target=unsigned(uint64_t(x)*duration/width);
-    // The library's absolute seek API accepts 16-bit seconds.
+    
     target=std::min(65535u,std::min(target,duration-1));
     sdSeekTrack.store(sdCurrent.load()); sdSeekSeconds.store(int(target));
 }
@@ -53,12 +53,12 @@ static void sdControl(lv_event_t* e) {
         sdSelected=index; sdRequested.store(index); sdAction.store(1);
     } else {sdRequested.store(sdSelected); sdAction.store(action);}
 }
-// Instant feedback uses LVGL's pressed state, without timers or animations.
+
 static void sdPressedStyle(lv_obj_t* b) {
     lv_obj_set_style_bg_color(b,lv_color_hex(0x305c38),LV_STATE_PRESSED);
     lv_obj_set_style_border_color(b,lv_color_hex(0x80ff80),LV_STATE_PRESSED);
 }
-// Crisp icons built from opaque, square pixels; no font glyphs or antialiasing.
+
 static void sdPixel(lv_obj_t* b,int x,int y,int w,int h) {
     lv_obj_t* p=lv_obj_create(b); lv_obj_remove_style_all(p);
     lv_obj_set_pos(p,x,y); lv_obj_set_size(p,w,h);
@@ -112,10 +112,10 @@ static bool sdNaturalLess(const String& a, const String& b) {
     }
     return *x==0 && *y!=0;
 }
-// Each scan owns its clock, including recursive directory walks.
+
 static void sdScanPause(uint32_t& last) {
-    // Gallery first waits for this scan too. During playback, yield after
-    // every entry rather than issuing a burst of FAT calls for ten ms.
+    
+    
     const bool busy=wantPlayback.load() || (sdActive.load() && !sdPaused.load());
     if(!busy && uint32_t(millis()-last)<10u) return;
     vTaskDelay(std::max(TickType_t(1),pdMS_TO_TICKS(busy ? 10u : 1u)));
@@ -150,7 +150,7 @@ static void sdWalk(const String& path, unsigned depth) {
     uint32_t last=millis();
     sdWalkBudget(path,depth,last);
 }
-// Playlist snapshot lives on SD, not in the small settings partition.
+
 static bool sdSavePlaylist() {
     File f=SD_MMC.open("/.radio-playlist.tmp",FILE_WRITE);
     if(!f) return false;
@@ -229,11 +229,16 @@ static void sdPageEvent(lv_event_t* e) {
     else if(sdPage) --sdPage;
     sdShowPage();
 }
-static void debugBackEvent(lv_event_t*) {lv_screen_load(mainScreen);}
+static void sdCloseFolders(lv_event_t*);
+static void debugBackEvent(lv_event_t*) {
+    // При выходе из плеера снимаем блокировку навигации модального окна.
+    if(sdFolderPopupOpen) sdCloseFolders(nullptr);
+    lv_screen_load(mainScreen);
+}
 static lv_obj_t* sdButton(const char* text,int x,int y,int w,lv_event_cb_t cb,void* data=nullptr) {
     lv_obj_t* b=mustButton(debugScreen,"sdButton");
     lv_obj_set_pos(b,x,y); lv_obj_set_size(b,w,32);
-    // Handle taps across the whole button, without starting a scroll.
+    
     lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(b,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_SCROLL_CHAIN_HOR|LV_OBJ_FLAG_SCROLL_CHAIN_VER));
     lv_obj_set_style_radius(b,0,0);
@@ -247,7 +252,7 @@ static lv_obj_t* sdButton(const char* text,int x,int y,int w,lv_event_cb_t cb,vo
     lv_obj_remove_flag(l,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE));
     lv_label_set_text(l,text); lv_obj_center(l); return b;
 }
-// Rebuild only after the Audio-owning task acknowledges stop. No SD writes.
+
 static void sdPlaylistTask(void*) {
     while(!sdEditStopped.load()) vTaskDelay(1);
     xSemaphoreTake(sdFilesMutex,portMAX_DELAY);
@@ -275,6 +280,7 @@ static void sdPlaylistTask(void*) {
 }
 static void sdCloseFolders(lv_event_t*) {
     sdFolderPopupOpen=false;
+    sdFolderTouchResetPending=true;
     lv_obj_add_flag(sdFolderPopup,LV_OBJ_FLAG_HIDDEN);
 }
 static void sdRefreshFolders();
@@ -283,6 +289,8 @@ static void sdFolderEnter(lv_event_t* e) {
     if(index<sdFolders.size()) {sdFolderPath=sdFolders[index]; sdRefreshFolders();}
 }
 static void sdFolderUp(lv_event_t*) {
+    // У корня нет родителя: попытка подняться выше не перестраивает список.
+    if(sdFolderPath=="/" || sdFolderPath.isEmpty()) return;
     int slash=sdFolderPath.lastIndexOf('/');
     sdFolderPath=slash<=0 ? "/" : sdFolderPath.substring(0,slash);
     sdRefreshFolders();
@@ -308,7 +316,7 @@ static lv_obj_t* sdFolderButton(lv_obj_t* parent,const char* text,int x,int y,in
 static void sdApplyFolder(lv_event_t* e) {
     if(sdScanState.load()!=2) return;
     int op=int(uintptr_t(lv_event_get_user_data(e)));
-    // A second tap confirms clearing; it never deletes files from the card.
+    
     static uint32_t clearAt=0;
     if(op==3 && (!clearAt || millis()-clearAt>3000)) {
         clearAt=millis(); lv_label_set_text(sdFolderTitle,"Очистить? Нажмите ещё раз"); return;
@@ -339,8 +347,8 @@ static void sdRefreshFolders() {
         String name=path.substring(prefix.length());
         if(name.indexOf('/')>=0) continue;
         lv_obj_t* b=sdFolderButton(sdFolderRows,name.c_str(),0,0,196,sdFolderEnter,(void*)uintptr_t(i));
-        // Let a drag on a row reach the scrolling parent. LVGL suppresses
-        // CLICKED after a scroll, so swiping does not enter the folder.
+        
+        
         lv_obj_add_flag(b,LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         ++visibleFolders;
         lv_obj_set_style_min_height(b,32,0);
@@ -367,7 +375,7 @@ static void sdOpenFolders(lv_event_t*) {
         lv_obj_t* up=sdFolderButton(sdFolderPopup,"",0,0,44,sdFolderUp);
         lv_obj_set_size(up,44,40);
         lv_obj_set_style_pad_all(up,0,0);
-        // Bent return arrow pointing up: opaque square pixels only.
+        
         sdPixel(up,10,10,4,12);
         sdPixel(up,10,20,16,4);
         sdPixel(up,24,15,4,7);
@@ -392,7 +400,9 @@ static void sdOpenFolders(lv_event_t*) {
         sdFolderButton(sdFolderPopup,"Очистить",4,240,112,sdApplyFolder,(void*)3);
         sdFolderButton(sdFolderPopup,"Вся музыка",122,240,112,sdApplyFolder,(void*)4);
     }
-    sdFolderPopupOpen=true; sdRefreshFolders();
+    sdFolderPopupOpen=true;
+    sdFolderTouchResetPending=true;
+    sdRefreshFolders();
     lv_obj_remove_flag(sdFolderPopup,LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(sdFolderPopup);
 }
@@ -444,13 +454,13 @@ static void buildDebugScreen() {
     navigationArrow(sdButton("",196,284,40,sdPageEvent,(void*)1),true,0x80ff80);
     sdPageLabel=mustLabel(debugScreen,"sdPage"); lv_obj_set_pos(sdPageLabel,50,291);
     lv_obj_t* folder=sdButton("",146,284,44,sdOpenFolders);
-    // Narrow, centred outline; the open centre shows the pressed background.
+    
     sdPixel(folder,11,7,10,4);
     sdPixel(folder,9,11,26,2);
     sdPixel(folder,9,13,2,11); sdPixel(folder,33,13,2,11);
     sdPixel(folder,9,24,26,2);
 }
-// Display only the immediate parent folder; root files use ".".
+
 static String sdPlayingCaption(const String& path) {
     int slash=path.lastIndexOf('/');
     String folder=".";
@@ -460,7 +470,7 @@ static String sdPlayingCaption(const String& path) {
     }
     return folder + " \\ " + path.substring(slash+1);
 }
-// Omit zero hours, but keep every displayed unit two digits wide.
+
 static void sdFormatTime(char* text, size_t size, unsigned seconds) {
     if(seconds>=3600)
         snprintf(text,size,"%02u:%02u:%02u",seconds/3600,(seconds/60)%60,seconds%60);
